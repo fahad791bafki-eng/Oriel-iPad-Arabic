@@ -10,7 +10,7 @@ s, n = re.subn(r'(?m)^( +)INFOPLIST_KEY_UILaunchScreen_Generation: YES\s*$', r'\
 if n != 1: raise SystemExit('Expected one launch-screen generation setting')
 once('      - path: Resources/Assets.xcassets','      - path: Resources/Localization\n        buildPhase: resources\n      - path: Resources/Assets.xcassets')
 once('      properties:\n        CFBundleURLTypes:', '      properties:\n        UILaunchStoryboardName: LaunchScreen\n        CFBundleLocalizations: [en, ar]\n        CFBundleURLTypes:')
-s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7106"')
+s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7107"')
 p.write_text(s)
 loc=root/'Resources/Localization'; (loc/'Base.lproj').mkdir(parents=True,exist_ok=True)
 (loc/'Base.lproj/LaunchScreen.storyboard').write_text('''<?xml version="1.0" encoding="UTF-8"?>
@@ -244,3 +244,5 @@ patch_file('Sources/PlatformUI/BrowserShellView.swift',
         }
         .sheet(isPresented: $environment.showTranslate)''')
 print('Build 7106: YouTube CC translation overlay, synchronized cues, Arabic/bilingual display, and caption size settings.')
+
+print('Build 7107: nonblocking caption pipeline, three concurrent requests, connection reuse, ordered results, bounded caption lag, seek reset.')
