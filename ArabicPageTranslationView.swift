@@ -13,6 +13,7 @@ struct ArabicPageTranslationView: View {
     @AppStorage("oriel.translate.target.v2") private var target = "ar"
     @AppStorage("oriel.translate.source.v2") private var source = "auto"
     @AppStorage("oriel.translate.engine.v3") private var engine = "apple"
+    @AppStorage("oriel.translate.continuous.v1") private var continuous = false
     @State private var status = "جاهز للترجمة"
     @State private var working = false
     @State private var configuration: TranslationSession.Configuration?
@@ -41,17 +42,23 @@ struct ArabicPageTranslationView: View {
                     }
                 }
                 .disabled(working)
+                Section("الترجمة المستمرة") {
+                    Toggle("ترجمة الصفحات والتعليقات تلقائيًا", isOn: $continuous)
+                        .disabled(working)
+                    Text("تستأنف الترجمة بعد إغلاق هذه النافذة، وتشمل المحتوى الجديد أثناء التمرير. ترجمة Apple تحتاج اللغات المحملة مسبقًا على iPadOS 26. لا تعمل الترجمة التلقائية في التصفح الخاص أو الصفحات المحلية أو صفحات كلمات المرور المكتشفة.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     if working { ProgressView() }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                     Button("ترجمة الصفحة") { Task { await start() } }
                         .disabled(working || environment.activeTab?.isShowingStartPage != false)
-                    Button("استعادة النص الأصلي") { Task { await restore() } }
+                    Button("استعادة النص الأصلي") { continuous = false; Task { await restore() } }
                         .disabled(working)
                 } footer: {
                     Text(engine == "apple"
                          ? "قد يطلب النظام تنزيل اللغات أول مرة. تبقى النصوص على جهازك."
-                         : "يرسل هذا الخيار نصوص الصفحة إلى Google عبر واجهة عامة غير مضمونة الاستمرار. لا تستخدمه للصفحات الحساسة. حد 60 مقطعًا في كل دفعة.")
+                         : "يرسل Google نصوص المواقع للترجمة عبر الإنترنت، بما فيها الصفحات التالية عند تفعيل الترجمة المستمرة. لا تستخدمه للمحتوى الحساس. حد 60 نصًا فريدًا لكل دفعة، والواجهة العامة غير مضمونة الاستمرار.")
                 }
             }
             .navigationTitle("ترجمة المواقع")
@@ -253,7 +260,7 @@ struct ArabicPageTranslationView: View {
         }
     }
 
-    nonisolated private static func google(_ text: String, from: String, to: String) async -> String? {
+    nonisolated static func google(_ text: String, from: String, to: String) async -> String? {
         var url = URLComponents(string: "https://translate.googleapis.com/translate_a/single")!
         url.queryItems = [URLQueryItem(name:"client",value:"gtx"),URLQueryItem(name:"sl",value:from),URLQueryItem(name:"tl",value:to),URLQueryItem(name:"dt",value:"t"),URLQueryItem(name:"q",value:text)]
         guard let endpoint = url.url else { return nil }
@@ -287,11 +294,13 @@ struct ArabicPageTranslationView: View {
         } catch { status = "تعذرت الاستعادة. حدّث الصفحة لاستعادة الأصل." }
     }
 
-    private static func collectScript(limit: Int, target: String) -> String {
+    static func collectScript(limit: Int, target: String, nearViewportOnly: Bool = false) -> String {
         let targetJSON = String(decoding: (try? JSONEncoder().encode(target)) ?? Data("\"ar\"".utf8), as: UTF8.self)
         return #"""
         (() => {
           const target = \#(targetJSON);
+          const nearOnly = \#(nearViewportOnly ? "true" : "false");
+          if (nearOnly && document.querySelector('input[type="password"]')) return JSON.stringify({token:'',language:'',texts:[]});
           const state = globalThis.__orielTranslation ||= {done: new Map(), dirs: new Map(), target: target};
           if (state.target !== target) {
             for (const [n,r] of state.done) if(n.isConnected && n.nodeValue===r.value) n.nodeValue=r.original;
@@ -322,6 +331,7 @@ struct ArabicPageTranslationView: View {
             const css=getComputedStyle(e);
             if(css.visibility==='hidden' || css.display==='none') continue;
             const visible=rect.bottom>0 && rect.top<innerHeight && rect.right>0 && rect.left<innerWidth;
+            if(nearOnly && (rect.bottom < -350 || rect.top > innerHeight+650 || rect.right<0 || rect.left>innerWidth)) continue;
             const main = !!e.closest('article,main,[role="main"],[slot="text-body"],shreddit-post,shreddit-comment');
             out.push({n,raw,text,priority:visible?(main?0:1):(main?2:3)});
           }
@@ -337,7 +347,7 @@ struct ArabicPageTranslationView: View {
         """#
     }
 
-    private static func applyScript(_ json: String) -> String {
+    static func applyScript(_ json: String) -> String {
         #"""
         (() => {
           const payload=\#(json), s=globalThis.__orielTranslation;
