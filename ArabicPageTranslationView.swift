@@ -14,6 +14,9 @@ struct ArabicPageTranslationView: View {
     @AppStorage("oriel.translate.source.v2") private var source = "auto"
     @AppStorage("oriel.translate.engine.v3") private var engine = "apple"
     @AppStorage("oriel.translate.continuous.v1") private var continuous = false
+    @AppStorage("oriel.video.captions.v1") private var videoCaptions = false
+    @AppStorage("oriel.video.bilingual.v1") private var videoBilingual = false
+    @AppStorage("oriel.video.captionSize.v1") private var videoSize = 22
     @State private var status = "جاهز للترجمة"
     @State private var working = false
     @State private var configuration: TranslationSession.Configuration?
@@ -48,6 +51,21 @@ struct ArabicPageTranslationView: View {
                     Text("تستأنف الترجمة بعد إغلاق هذه النافذة، وتشمل المحتوى الجديد أثناء التمرير. ترجمة Apple تحتاج اللغات المحملة مسبقًا على iPadOS 26. لا تعمل الترجمة التلقائية في التصفح الخاص أو الصفحات المحلية أو صفحات كلمات المرور المكتشفة.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("ترجمة الفيديو — YouTube") {
+                    Toggle("ترجمة الفيديو تلقائيًا", isOn: $videoCaptions)
+                    if videoCaptions {
+                        Toggle("عرض النص الأصلي مع العربية", isOn: $videoBilingual)
+                        Picker("حجم خط الترجمة", selection: $videoSize) {
+                            Text("صغير").tag(18)
+                            Text("متوسط").tag(22)
+                            Text("كبير").tag(28)
+                            Text("كبير جدًا").tag(34)
+                        }
+                        Text("فعّل CC في مشغل YouTube. تستخدم الترجمة نفس المحرك واللغة المختارين أعلاه. لا يسجل المتصفح الصوت؛ لا تعمل الميزة دون نص CC. قد تتأخر ترجمة Google أو تحتاج Apple إلى حزم لغات محملة.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(working)
                 Section {
                     if working { ProgressView() }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
@@ -312,7 +330,7 @@ struct ArabicPageTranslationView: View {
           const token = String(Date.now()) + ':' + Math.random();
           state.token = token;
           const out = [];
-          const skip = 'script,style,noscript,svg,math,pre,code,kbd,samp,textarea,input,select,option,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[hidden],[aria-hidden="true"]';
+          const skip = 'script,style,noscript,svg,math,pre,code,kbd,samp,textarea,input,select,option,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[hidden],[aria-hidden="true"],.ytp-caption-window-container,.caption-window,.ytp-caption-segment,#oriel-video-caption-overlay';
           const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
           let n;
           while ((n=walker.nextNode()) && out.length<12000) {
