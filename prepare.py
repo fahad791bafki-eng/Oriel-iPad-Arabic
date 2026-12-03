@@ -10,7 +10,7 @@ s, n = re.subn(r'(?m)^( +)INFOPLIST_KEY_UILaunchScreen_Generation: YES\s*$', r'\
 if n != 1: raise SystemExit('Expected one launch-screen generation setting')
 once('      - path: Resources/Assets.xcassets','      - path: Resources/Localization\n        buildPhase: resources\n      - path: Resources/Assets.xcassets')
 once('      properties:\n        CFBundleURLTypes:', '      properties:\n        UILaunchStoryboardName: LaunchScreen\n        CFBundleLocalizations: [en, ar]\n        CFBundleURLTypes:')
-s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7104"')
+s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7105"')
 p.write_text(s)
 loc=root/'Resources/Localization'; (loc/'Base.lproj').mkdir(parents=True,exist_ok=True)
 (loc/'Base.lproj/LaunchScreen.storyboard').write_text('''<?xml version="1.0" encoding="UTF-8"?>
@@ -212,3 +212,18 @@ for lang in ('en','ar'):
 print('Build 7103: explicit-only image blocking, media settings migration, image recovery action, localized UI and toolbar polish.')
 
 print('Build 7104: content-first language detection, mixed-language filtering, article priority, persistent engine preference.')
+
+
+# Continuous translation worker lives in the persistent browser shell, not the sheet.
+shutil.copyfile(pathlib.Path(__file__).parent/'ContinuousPageTranslation.swift',source_dir/'ContinuousPageTranslation.swift')
+patch_file('Sources/PlatformUI/BrowserShellView.swift',
+'''        .sheet(isPresented: $environment.showTranslate) {
+            TranslatePageView()''',
+'''        .overlay(alignment: .topLeading) {
+            if #available(iOS 18.0, macOS 15.0, *) {
+                ContinuousPageTranslation()
+            }
+        }
+        .sheet(isPresented: $environment.showTranslate) {
+            TranslatePageView()''')
+print('Build 7105: continuous foreground translation, new DOM text and navigation, opt-in persistent preference.')
