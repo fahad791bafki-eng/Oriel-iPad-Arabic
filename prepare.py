@@ -10,7 +10,7 @@ s, n = re.subn(r'(?m)^( +)INFOPLIST_KEY_UILaunchScreen_Generation: YES\s*$', r'\
 if n != 1: raise SystemExit('Expected one launch-screen generation setting')
 once('      - path: Resources/Assets.xcassets','      - path: Resources/Localization\n        buildPhase: resources\n      - path: Resources/Assets.xcassets')
 once('      properties:\n        CFBundleURLTypes:', '      properties:\n        UILaunchStoryboardName: LaunchScreen\n        CFBundleLocalizations: [en, ar]\n        CFBundleURLTypes:')
-s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7101"')
+s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7102"')
 p.write_text(s)
 loc=root/'Resources/Localization'; (loc/'Base.lproj').mkdir(parents=True,exist_ok=True)
 (loc/'Base.lproj/LaunchScreen.storyboard').write_text('''<?xml version="1.0" encoding="UTF-8"?>
@@ -54,3 +54,41 @@ for f in (root/'Sources').rglob('*.swift'):
  hits.update(k for k in keys if json.dumps(k,ensure_ascii=False) in text)
 print(f'Arabic dictionary: {len(keys)} entries; {len(hits)} exact Swift literal candidates (not runtime coverage).')
 print('Prepared project.yml, adaptive launch storyboard, Arabic and English resources.')
+
+
+# Native translation integration. Keep the original view for iOS 17 / macOS 14.
+import shutil
+source_dir=root/'Sources/PlatformUI'
+shutil.copyfile(pathlib.Path(__file__).parent/'ArabicPageTranslationView.swift',source_dir/'ArabicPageTranslationView.swift')
+view=source_dir/'TranslatePageView.swift'
+v=view.read_text()
+assert v.count('struct TranslatePageView: View {')==1
+v=v.replace('struct TranslatePageView: View {','private struct LegacyTranslatePageView: View {',1)
+v+='''
+struct TranslatePageView: View {
+    var body: some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            ArabicPageTranslationView()
+        } else {
+            LegacyTranslatePageView()
+        }
+    }
+}
+'''
+view.write_text(v)
+shell=source_dir/'BrowserShellView.swift'
+v=shell.read_text()
+anchor='                padTrailingChrome(environment: environment, tab: tab)'
+assert v.count(anchor)==1, 'iPad toolbar layout changed'
+v=v.replace(anchor,'''                Button {
+                    environment.showTranslate = true
+                } label: {
+                    Image(systemName: "character.bubble")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("ترجمة الصفحة")
+                .disabled(tab.isShowingStartPage)
+'''+anchor)
+shell.write_text(v)
+print('Build 7102: native Arabic translation, iPad toolbar button, legacy fallback.')
