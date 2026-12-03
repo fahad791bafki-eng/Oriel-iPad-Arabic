@@ -1,0 +1,45 @@
+name: Build unsigned Oriel IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - build.sh
+      - prepare.py
+      - ar.json
+      - .github/workflows/build-ipa.yml
+permissions:
+  contents: read
+concurrency:
+  group: oriel-ipa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Xcode and install XcodeGen
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v xcodegen || brew install xcodegen
+      - name: Build and verify unsigned IPA
+        run: bash build.sh
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oriel-iPad-Arabic-unsigned
+          path: output/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-diagnostics
+          path: |
+            output/build.log
+            output/sdk.txt
+          if-no-files-found: ignore
+          retention-days: 7
