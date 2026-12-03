@@ -21,6 +21,7 @@ struct VideoCaptionTranslation: View {
     private struct Cue: Decodable {
         let text: String
         let key: String
+        let rendered: Bool
     }
     private var taskID: String {
         "\(enabled)|\(bilingual)|\(size)|\(engine)|\(source)|\(target)|\(phase)|\(String(describing: environment.activeTab?.id))|\(environment.activeTab?.navigation.url?.absoluteString ?? "")"
@@ -82,7 +83,7 @@ struct VideoCaptionTranslation: View {
                     continue
                 }
                 let key = cue.key + "|" + cue.text
-                if key == lastKey { continue }
+                if key == lastKey && cue.rendered { continue }
                 if let until = retry[cue.text], until > Date() { continue }
                 let translated: String?
                 if let hit = cache[cue.text] {
@@ -142,6 +143,7 @@ struct VideoCaptionTranslation: View {
           const p=player();
           if (!p || p.classList.contains('ad-showing')) return {p:null,text:'',key:''};
           const v=p.querySelector('video');
+          if(v.seeking || v.ended) return {p:null,text:'',key:''};
           const nodes=[...p.querySelectorAll('.ytp-caption-segment')].filter(n=>{
             const r=n.getBoundingClientRect();
             return r.width>0 && r.height>0;
@@ -162,19 +164,20 @@ struct VideoCaptionTranslation: View {
         style.textContent='[data-oriel-caption-translated="1"] .ytp-caption-window-container{opacity:0!important}';
         (document.head||document.documentElement).appendChild(style);
         const validate=()=>{
-          if (Date.now()-state.heartbeat>2500) { if(state.box) clear(); return; }
+          if (Date.now()-state.heartbeat>2500) { if(state.shown) clear(); return; }
           if (!state.shown) return;
           const q=read();
           if (q.p!==state.root || q.key!==state.shown.key || q.text!==state.shown.source) clear();
         };
-        state.observer=new MutationObserver(validate);
+        let scheduled=false;
+        state.observer=new MutationObserver(()=>{if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;validate();});}});
         state.observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true});
         state.timer=setInterval(validate,200);
       }
       state.heartbeat=Date.now();
       const q=state.read();
       if (state.shown && (q.p!==state.root || q.key!==state.shown.key || q.text!==state.shown.source)) state.clear();
-      return JSON.stringify({text:q.text,key:q.key});
+      return JSON.stringify({text:q.text,key:q.key,rendered:!!state.shown && state.shown.key===q.key && state.shown.source===q.text});
     })();
     """#
 
@@ -188,7 +191,7 @@ struct VideoCaptionTranslation: View {
           s.heartbeat=Date.now();
           s.clear();
           // If the result is already the original language, leave native captions untouched.
-          if (x.translation.trim()===x.source.trim()) return true;
+          if (x.translation.trim()===x.source.trim()) {s.root=q.p;s.shown=x;return true;}
           const box=document.createElement('div');
           box.id='oriel-video-caption-overlay';
           box.setAttribute('translate','no');
