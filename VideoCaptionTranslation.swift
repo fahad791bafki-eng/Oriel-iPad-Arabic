@@ -271,11 +271,12 @@ struct VideoCaptionTranslation: View {
           if(!q.p||q.key!==x.key||s.epoch!==x.epoch||x.seq<s.lastSeq)return false;
           const exact=q.text===x.source;
           if(!exact && (!q.text||q.time<x.time-0.25||q.time-x.time>4.5))return false;
+          if(!exact&&x.translation.trim()===x.source.trim())return false;
           s.lastSeq=x.seq;x.displayed=performance.now();
           s.heartbeat=Date.now();
           s.clear();
           // If the result is already the original language, leave native captions untouched.
-          if (x.translation.trim()===x.source.trim()) {if(!exact)return false;s.root=q.p;s.shown=x;return true;}
+          if (x.translation.trim()===x.source.trim()) {s.root=q.p;s.shown=x;return true;}
           const box=document.createElement('div');
           box.id='oriel-video-caption-overlay';
           box.setAttribute('translate','no');
