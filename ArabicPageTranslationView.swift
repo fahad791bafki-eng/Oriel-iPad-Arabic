@@ -12,7 +12,7 @@ struct ArabicPageTranslationView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("oriel.translate.target.v2") private var target = "ar"
     @AppStorage("oriel.translate.source.v2") private var source = "auto"
-    @State private var engine = "apple"
+    @AppStorage("oriel.translate.engine.v3") private var engine = "apple"
     @State private var status = "جاهز للترجمة"
     @State private var working = false
     @State private var configuration: TranslationSession.Configuration?
@@ -104,15 +104,55 @@ struct ArabicPageTranslationView: View {
                 working = false
                 return
             }
-            let guess = NLLanguageRecognizer.dominantLanguage(for: snippets.prefix(35).joined(separator: " "))?.rawValue
-            let pageLang = snap.language.lowercased()
-            let pageCode = languages.first(where: { pageLang == $0.0.lowercased() || pageLang.hasPrefix($0.0.lowercased() + "-") })?.0
-            detected = source == "auto" ? (pageCode ?? guess ?? "en") : source
-            guard detected != target else {
-                status = "لغة الصفحة مطابقة للغة المطلوبة. اختر لغة المصدر يدويًا إذا كان الكشف غير صحيح."
+            // The root HTML language describes the site's UI, not necessarily its posts.
+            // Detect substantive text independently and never let a target-language UI veto foreign text.
+            if source == "auto" {
+                let pageCode = canonicalLanguage(snap.language)
+                let classified = snippets.map { text in (text, reliableLanguage(text)) }
+                var weights: [String: Int] = [:]
+                for (text, code) in classified {
+                    guard let code, code != target else { continue }
+                    weights[code, default: 0] += min(text.count, 600)
+                }
+                let best = weights.sorted {
+                    $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+                }.first?.key
+                let sample = snippets.filter { $0.count >= 15 }.prefix(40).joined(separator: " ")
+                let sampleCode = reliableLanguage(sample)
+                if let best {
+                    detected = best
+                } else if let sampleCode, sampleCode != target {
+                    detected = sampleCode
+                } else if let pageCode, pageCode != target {
+                    detected = pageCode
+                } else if target != "en", snippets.contains(where: { $0.range(of: "[A-Za-z]{3,}", options: .regularExpression) != nil }) {
+                    detected = "en"
+                } else if let sampleCode, sampleCode == target {
+                    status = "لا توجد نصوص أجنبية واضحة في الدفعة الحالية."
+                    working = false
+                    return
+                } else {
+                    status = "تعذر تحديد لغة النص. اختر لغة المصدر يدويًا."
+                    working = false
+                    return
+                }
+                // Google detects each snippet independently; Apple requires one source language per session.
+                // Leave reliably identified other languages untouched for the next pass.
+                snippets = classified.compactMap { text, code in
+                    if code == target { return nil }
+                    if engine == "apple", let code, code != detected { return nil }
+                    return text
+                }
+            } else {
+                detected = source
+            }
+            guard detected != target, !snippets.isEmpty else {
+                status = "لا توجد نصوص تحتاج إلى ترجمة بهذه الإعدادات."
                 working = false
                 return
             }
+            let detectedName = languages.first(where: { $0.0 == detected })?.1 ?? detected
+            status = "لغة النص المكتشفة: \(detectedName)"
             if engine == "apple" {
                 let from = Locale.Language(identifier: detected)
                 let to = Locale.Language(identifier: target)
@@ -131,6 +171,24 @@ struct ArabicPageTranslationView: View {
             status = "تعذر قراءة الصفحة: \(error.localizedDescription)"
             working = false
         }
+    }
+
+    private func canonicalLanguage(_ raw: String) -> String? {
+        let value = raw.replacingOccurrences(of: "_", with: "-").lowercased()
+        if value.hasPrefix("zh") { return "zh-Hans" }
+        return languages.first(where: {
+            value == $0.0.lowercased() || value.hasPrefix($0.0.lowercased() + "-")
+        })?.0
+    }
+
+    private func reliableLanguage(_ text: String) -> String? {
+        // Short labels and product names are unreliable language samples.
+        guard text.count >= 18 else { return nil }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).first,
+              best.value >= 0.65 else { return nil }
+        return canonicalLanguage(best.key.rawValue)
     }
 
     private func runApple(_ session: TranslationSession) async {
@@ -156,7 +214,7 @@ struct ArabicPageTranslationView: View {
                 count += try await apply(map, on: view)
                 status = "تمت ترجمة \(count) مقطعًا — \(end) من \(texts.count)"
             }
-            status = "اكتملت الدفعة: \(count) مقطعًا. اضغط ترجمة الصفحة مرة أخرى للمحتوى الجديد."
+            status = "اكتملت الدفعة: \(count) مقطعًا. اضغط ترجمة الصفحة مجددًا للنصوص المتبقية أو اللغات الأخرى."
         } catch {
             status = "توقفت ترجمة Apple بعد \(count) مقطعًا: \(error.localizedDescription). يمكنك تجربة Google."
         }
@@ -166,7 +224,7 @@ struct ArabicPageTranslationView: View {
         guard let view = webView else { working = false; return }
         defer { working = false }
         let texts = snippets
-        let from = detected, to = target
+        let from = source == "auto" ? "auto" : detected, to = target
         var count = 0
         do {
             for start in stride(from: 0, to: texts.count, by: 4) {
@@ -251,7 +309,11 @@ struct ArabicPageTranslationView: View {
           while ((n=walker.nextNode()) && out.length<12000) {
             const e=n.parentElement, raw=n.nodeValue || '', text=raw.trim();
             if(!e || e.closest(skip) || text.length<2 || text.length>3000 || !/\p{L}/u.test(text) || /^https?:\/\//i.test(text) || /^[\w.-]+@[\w.-]+\.[a-z]+$/i.test(text)) continue;
-            if(target==='ar' && !/[A-Za-z]/.test(text) && /\p{Script=Arabic}/u.test(text)) continue;
+            if(target==='ar') {
+              const arabic=(text.match(/\p{Script=Arabic}/gu)||[]).length;
+              const letters=(text.match(/\p{L}/gu)||[]).length;
+              if(arabic>0 && arabic>=letters*0.75) continue;
+            }
             const old=state.done.get(n);
             if(old && old.value===raw) continue;
             if(old) state.done.delete(n);
@@ -260,7 +322,8 @@ struct ArabicPageTranslationView: View {
             const css=getComputedStyle(e);
             if(css.visibility==='hidden' || css.display==='none') continue;
             const visible=rect.bottom>0 && rect.top<innerHeight && rect.right>0 && rect.left<innerWidth;
-            out.push({n,raw,text,priority:visible?0:1});
+            const main = !!e.closest('article,main,[role="main"],[slot="text-body"],shreddit-post,shreddit-comment');
+            out.push({n,raw,text,priority:visible?(main?0:1):(main?2:3)});
           }
           out.sort((a,b)=>a.priority-b.priority);
           const unique=new Set(), records=[];
