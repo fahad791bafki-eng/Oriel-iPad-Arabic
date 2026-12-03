@@ -10,7 +10,7 @@ s, n = re.subn(r'(?m)^( +)INFOPLIST_KEY_UILaunchScreen_Generation: YES\s*$', r'\
 if n != 1: raise SystemExit('Expected one launch-screen generation setting')
 once('      - path: Resources/Assets.xcassets','      - path: Resources/Localization\n        buildPhase: resources\n      - path: Resources/Assets.xcassets')
 once('      properties:\n        CFBundleURLTypes:', '      properties:\n        UILaunchStoryboardName: LaunchScreen\n        CFBundleLocalizations: [en, ar]\n        CFBundleURLTypes:')
-s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7103"')
+s=s.replace('CURRENT_PROJECT_VERSION: "71"','CURRENT_PROJECT_VERSION: "7104"')
 p.write_text(s)
 loc=root/'Resources/Localization'; (loc/'Base.lproj').mkdir(parents=True,exist_ok=True)
 (loc/'Base.lproj/LaunchScreen.storyboard').write_text('''<?xml version="1.0" encoding="UTF-8"?>
@@ -210,3 +210,5 @@ for lang in ('en','ar'):
  with path.open('a',encoding='utf-8') as f:
   for key,val in more.items(): f.write(json.dumps(key,ensure_ascii=False)+' = '+json.dumps(val if lang=='ar' else key,ensure_ascii=False)+';\n')
 print('Build 7103: explicit-only image blocking, media settings migration, image recovery action, localized UI and toolbar polish.')
+
+print('Build 7104: content-first language detection, mixed-language filtering, article priority, persistent engine preference.')
