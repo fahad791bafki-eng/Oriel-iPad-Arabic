@@ -26,6 +26,16 @@ struct VideoCaptionTranslation: View {
         let seq: Int
         let time: Double
         let stable: Double
+        let now: Double
+    }
+    private struct TimedCue: Decodable {
+        let start: Double
+        let end: Double
+        let text: String
+    }
+    private struct TimedTrack: Decodable {
+        let key: String
+        let cues: [TimedCue]
     }
     private struct CaptionResult {
         let cue: Cue
@@ -57,9 +67,9 @@ struct VideoCaptionTranslation: View {
             }
     }
 
-    private func js(_ script: String, on view: WKWebView) async throws -> Any? {
+    private func js(_ script: String, on view: WKWebView, page: Bool = false) async throws -> Any? {
         try await withCheckedThrowingContinuation { continuation in
-            view.evaluateJavaScript(script, in: nil, in: world) { result in
+            view.evaluateJavaScript(script, in: nil, in: page ? .page : world) { result in
                 switch result {
                 case .success(let value): continuation.resume(returning: value)
                 case .failure(let error): continuation.resume(throwing: error)
@@ -92,6 +102,9 @@ struct VideoCaptionTranslation: View {
         var submitted = Set<String>()
         var activeEpoch = ""
         var lastSubmit = Date.distantPast
+        var lastTrackProbe = Date.distantPast
+        var track: TimedTrack?
+        var timedShown = ""
         while !Task.isCancelled {
             do {
                 try await Task.sleep(for: .milliseconds(180))
@@ -100,6 +113,9 @@ struct VideoCaptionTranslation: View {
                     pipeline.cancel()
                     submitted.removeAll()
                     activeEpoch = ""
+                    track = nil
+                    timedShown = ""
+                    lastTrackProbe = .distantPast
                     try await Task.sleep(for: .seconds(1))
                     continue
                 }
@@ -112,7 +128,19 @@ struct VideoCaptionTranslation: View {
                     retry.removeAll()
                     activeEpoch = cue.epoch
                     lastSubmit = .distantPast
+                    lastTrackProbe = .distantPast
+                    track = nil
+                    timedShown = ""
                 }
+                if !cue.key.isEmpty, Date().timeIntervalSince(lastTrackProbe) >= 0.8 {
+                    lastTrackProbe = Date()
+                    if let rawTrack = try? await js(Self.trackScript, on: view, page: true) as? String,
+                       let decoded = try? JSONDecoder().decode(TimedTrack.self, from: Data(rawTrack.utf8)),
+                       decoded.key == cue.key {
+                        track = decoded
+                    } else { track = nil }
+                }
+                guard current(view) else { continue }
                 let completed = pipeline.results
                 pipeline.results.removeAll(keepingCapacity: true)
                 var ready: [CaptionResult] = []
@@ -122,16 +150,32 @@ struct VideoCaptionTranslation: View {
                     if let translated = result.translated, !translated.isEmpty {
                         if cache.count >= 600 { cache.removeAll(keepingCapacity: true) }
                         cache[result.cue.text] = translated
-                        ready.append(result)
+                        if result.cue.seq >= 0 { ready.append(result) }
                     } else {
                         retry[result.cue.text] = Date().addingTimeInterval(3)
                     }
                 }
                 if retry.count > 400 { retry = retry.filter { $0.value > Date() } }
-                if !cue.text.isEmpty, !cue.rendered, let hit = cache[cue.text] {
+                let timed = track?.key == cue.key ? (track?.cues ?? []) : []
+                let active = timed.last(where: { $0.start <= cue.now + 0.04 && $0.end > cue.now })
+                var usingTimed = false
+                if let active, let hit = cache[active.text], !hit.isEmpty,
+                   hit.trimmingCharacters(in: .whitespacesAndNewlines) != active.text.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    let id = "\(cue.epoch)|\(active.start)|\(active.text)"
+                    if id == timedShown && cue.rendered { usingTimed = true }
+                    else {
+                        let payload: [String:Any] = ["key":cue.key,"epoch":cue.epoch,"seq":cue.seq,
+                            "time":active.start,"end":active.end,"source":active.text,"translation":hit,
+                            "target":selectedTarget,"dual":bilingual,"size":size,"timed":true]
+                        let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+                        usingTimed = (try await js(Self.renderScript(json), on: view) as? Bool) == true
+                        if usingTimed { timedShown = id }
+                    }
+                }
+                if !usingTimed, !cue.text.isEmpty, !cue.rendered, let hit = cache[cue.text] {
                     ready.append(CaptionResult(cue: cue, translated: hit))
                 }
-                for result in ready.sorted(by: { $0.cue.seq > $1.cue.seq }) {
+                for result in (usingTimed ? [] : ready.sorted(by: { $0.cue.seq > $1.cue.seq })) {
                     guard current(view), let translated = result.translated else { break }
                     let payload: [String:Any] = ["key":result.cue.key,"epoch":result.cue.epoch,
                         "seq":result.cue.seq,"time":result.cue.time,"source":result.cue.text,
@@ -140,25 +184,36 @@ struct VideoCaptionTranslation: View {
                     if (try await js(Self.renderScript(json), on: view) as? Bool) == true { break }
                 }
 
-                guard !cue.text.isEmpty, !cue.rendered, cache[cue.text] == nil,
-                      !submitted.contains(cue.text), pipeline.tasks.count < 3,
-                      (retry[cue.text] ?? .distantPast) <= Date(),
-                      cue.stable >= 0.28 || Date().timeIntervalSince(lastSubmit) >= 0.95,
-                      Date().timeIntervalSince(lastSubmit) >= 0.24 else { continue }
+                // Prefer upcoming timestamped captions; retain the visible-caption fallback.
+                let candidates = timed.filter { $0.end > cue.now && $0.start < cue.now + 20 }
+                var next: Cue?
+                if let item = candidates.first(where: {
+                    cache[$0.text] == nil && !submitted.contains($0.text) &&
+                    (retry[$0.text] ?? .distantPast) <= Date()
+                }) {
+                    next = Cue(text: item.text, key: cue.key, rendered: false, epoch: cue.epoch,
+                               seq: -1, time: item.start, stable: 1, now: cue.now)
+                } else if !usingTimed && !cue.text.isEmpty && !cue.rendered &&
+                          cache[cue.text] == nil && !submitted.contains(cue.text) &&
+                          (retry[cue.text] ?? .distantPast) <= Date() {
+                    next = cue
+                }
+                guard let request = next, pipeline.tasks.count < 3,
+                      Date().timeIntervalSince(lastSubmit) >= 0.16 else { continue }
                 let requestID = UUID()
-                submitted.insert(cue.text)
+                submitted.insert(request.text)
                 lastSubmit = Date()
                 pipeline.tasks[requestID] = Task { @MainActor in
                     let translated: String?
                     if selectedEngine == "google" {
-                        translated = await Self.google(cue.text, from: selectedSource, to: selectedTarget, session: network)
+                        translated = await Self.google(request.text, from: selectedSource, to: selectedTarget, session: network)
                     } else if #available(iOS 26.0, macOS 26.0, *) {
-                        translated = try? await apple(cue.text, source: selectedSource, target: selectedTarget)
+                        translated = try? await apple(request.text, source: selectedSource, target: selectedTarget)
                     } else {
                         translated = nil
                     }
                     guard !Task.isCancelled else { return }
-                    pipeline.results.append(CaptionResult(cue: cue, translated: translated))
+                    pipeline.results.append(CaptionResult(cue: request, translated: translated))
                     pipeline.tasks.removeValue(forKey: requestID)
                 }
             } catch {
@@ -250,15 +305,16 @@ struct VideoCaptionTranslation: View {
           const q=sample(), x=state.shown;
           if(!x)return;
           if(!q.p||q.p!==state.root||q.key!==x.key||state.epoch!==x.epoch||
-             (q.text!==x.source && (q.time-x.time>4.5||performance.now()-x.displayed>5500))||
-             (!q.text&&performance.now()-state.changed>1400))clear();
+             (x.timed ? (q.time<x.time-0.1||q.time>=x.end) :
+               ((q.text!==x.source && (q.time-x.time>2.0||performance.now()-x.displayed>3000))||
+                (!q.text&&performance.now()-state.changed>900))))clear();
         },200);
       }
       state.heartbeat=Date.now();
       const q=state.sample();
       return JSON.stringify({text:q.text,key:q.key,epoch:state.epoch,seq:state.seq,time:state.cueTime,
-        stable:(performance.now()-state.changed)/1000,
-        rendered:!!state.shown&&state.shown.seq===state.seq&&state.shown.source===q.text});
+        stable:(performance.now()-state.changed)/1000,now:q.time,
+        rendered:!!state.shown&&(state.shown.timed ? q.time>=state.shown.time-0.1&&q.time<state.shown.end : state.shown.seq===state.seq&&state.shown.source===q.text)});
     })();
     """#
 
@@ -268,9 +324,14 @@ struct VideoCaptionTranslation: View {
           const x=\#(json), s=globalThis.__orielVideo7106;
           if (!s) return false;
           const q=s.sample();
-          if(!q.p||q.key!==x.key||s.epoch!==x.epoch||x.seq<s.lastSeq)return false;
+          if(!q.p||q.key!==x.key||s.epoch!==x.epoch||(!x.timed&&x.seq<s.lastSeq))return false;
           const exact=q.text===x.source;
-          if(!exact && (!q.text||q.time<x.time-0.25||q.time-x.time>4.5))return false;
+          if(x.timed) {
+            if(q.time<x.time-0.1||q.time>=x.end)return false;
+          } else {
+            if(s.shown?.timed&&q.time<s.shown.end)return false;
+            if(!exact && (!q.text||q.time<x.time-0.25||q.time-x.time>2.0))return false;
+          }
           if(!exact&&x.translation.trim()===x.source.trim())return false;
           s.lastSeq=x.seq;x.displayed=performance.now();
           s.heartbeat=Date.now();
@@ -302,6 +363,73 @@ struct VideoCaptionTranslation: View {
         })();
         """#
     }
+
+    // Use public captions already exposed by the active player, when available.
+    // No audio capture, credentials extraction, or forced caption activation.
+    private static let trackScript = #"""
+    (() => {
+      const empty=key=>JSON.stringify({key,cues:[]});
+      const p=[...document.querySelectorAll('.html5-video-player')].filter(p=>{
+        const r=p.getBoundingClientRect();
+        return p.querySelector('video')&&r.width>100&&r.height>80&&r.bottom>0&&r.top<innerHeight;
+      }).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];
+      if(!p||p.classList.contains('ad-showing'))return empty('');
+      const v=p.querySelector('video'), now=v.currentTime;
+      const id=new URL(location.href).searchParams.get('v')||location.pathname;
+      const key=id+'|'+(v.currentSrc||'');
+      if(v.seeking||v.ended||!Number.isFinite(now))return empty(key);
+      const clean=t=>(t||'').replace(/\s+/g,' ').trim();
+      const visible=!!p.querySelector('.ytp-caption-segment');
+      const cc=p.querySelector('.ytp-subtitles-button');
+      const pressed=cc?.getAttribute('aria-pressed');
+      let on=false;
+      try {on=typeof p.isSubtitlesOn==='function'&&p.isSubtitlesOn();}catch{}
+      if(pressed==='false'&&!on)return empty(key);
+      const native=[...v.textTracks].find(t=>t.mode==='showing'&&(t.kind==='captions'||t.kind==='subtitles'));
+      const windowed=rows=>rows.filter(c=>c.end>now-0.3&&c.start<now+25&&c.text).slice(0,40);
+      if(native?.cues?.length){
+        const rows=[...native.cues].map(c=>({start:c.startTime,end:c.endTime,text:clean(c.text)}));
+        return JSON.stringify({key,cues:windowed(rows)});
+      }
+      if(!visible&&!on&&pressed!=='true')return empty(key);
+      let response=null, selected=null;
+      try {response=p.getPlayerResponse?.();selected=p.getOption?.('captions','track');}catch{}
+      if(!response?.captions && window.ytInitialPlayerResponse?.videoDetails?.videoId===id)response=window.ytInitialPlayerResponse;
+      if(response?.videoDetails?.videoId!==id)return empty(key);
+      const tracks=response?.captions?.playerCaptionsTracklistRenderer?.captionTracks||[];
+      // Never guess a track if the user selected another language.
+      const lang=selected?.languageCode;
+      const chosen=lang ? (tracks.find(t=>t.languageCode===lang&&(!selected.kind||t.kind===selected.kind))||tracks.find(t=>t.languageCode===lang)) :
+          (tracks.length===1?tracks[0]:null);
+      if(!chosen?.baseUrl)return empty(key);
+      let url;
+      try {url=new URL(chosen.baseUrl,location.href);}catch{return empty(key);}
+      if(url.protocol!=='https:'||!(url.hostname==='youtube.com'||url.hostname.endsWith('.youtube.com'))||url.pathname!=='/api/timedtext')return empty(key);
+      url.searchParams.set('fmt','json3');
+      if(selected?.translationLanguage?.languageCode)url.searchParams.set('tlang',selected.translationLanguage.languageCode);
+      const signature=key+'|'+url.href;
+      let st=globalThis.__orielTimedTrack7108;
+      if(st?.signature!==signature) {
+        st={signature,rows:[],loading:false,retry:0};
+        globalThis.__orielTimedTrack7108=st;
+      }
+      if(!st.loading&&!st.rows.length&&Date.now()>st.retry){
+        st.loading=true;
+        st.retry=Date.now()+30000;
+        fetch(url.href,{credentials:'same-origin',signal:AbortSignal.timeout(6000)})
+          .then(r=>{if(!r.ok)throw Error('captions');return r.json();})
+          .then(data=>{
+            const rows=(data.events||[]).filter(e=>Array.isArray(e.segs)&&e.dDurationMs>0).map(e=>({
+              start:e.tStartMs/1000,end:(e.tStartMs+e.dDurationMs)/1000,
+              text:clean(e.segs.map(s=>s.utf8||'').join(''))
+            })).filter(e=>Number.isFinite(e.start)&&Number.isFinite(e.end)&&e.text).sort((a,b)=>a.start-b.start);
+            if(globalThis.__orielTimedTrack7108===st)st.rows=rows.slice(0,30000);
+          }).catch(()=>{}).finally(()=>{st.loading=false;});
+      }
+      return JSON.stringify({key,cues:windowed(st.rows)});
+    })();
+    """#
+
     private static let clearScript = #"""
     (() => { const s=globalThis.__orielVideo7106; if(s){s.clear();if(s.video)s.video.removeEventListener('seeking',s.onSeek);clearInterval(s.timer);delete globalThis.__orielVideo7106;} document.getElementById('oriel-video-caption-style')?.remove();return true; })();
     """#
