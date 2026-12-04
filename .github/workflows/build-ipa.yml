@@ -7,6 +7,7 @@ on:
       - build.sh
       - prepare.py
       - ar.json
+      - '*.swift'
       - .github/workflows/build-ipa.yml
 permissions:
   contents: read
